@@ -12,6 +12,35 @@ import zstandard as zstd
 import httpx
 
 
+@pytest.mark.parametrize("separate_fields", [False, True])
+def test_content_encoding_layer_limit(separate_fields: bool) -> None:
+    def headers(layer_count: int) -> list[tuple[str, str]]:
+        values = ["identity"] * layer_count
+        if not separate_fields:
+            values = [", ".join(values)]
+        return [("Content-Encoding", value) for value in values]
+
+    assert httpx.Response(200, headers=headers(5), content=b"ok").content == b"ok"
+    with pytest.raises(httpx.DecodingError, match="Too many Content-Encoding layers"):
+        httpx.Response(200, headers=headers(6), content=b"ok")
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param([("Content-Encoding", "," * 100_000)], id="empty-elements"),
+        pytest.param([("Content-Encoding", "foo, " * 100_000)], id="unknown-elements"),
+        pytest.param([("Content-Encoding", "foo")] * 10_000, id="separate-fields"),
+    ],
+)
+def test_content_encoding_layer_limit_counts_every_element(
+    headers: list[tuple[str, str]],
+) -> None:
+    # Unknown and empty elements are bounded too, before the header is split.
+    with pytest.raises(httpx.DecodingError, match="Too many Content-Encoding layers"):
+        httpx.Response(200, headers=headers, content=b"ok")
+
+
 def test_deflate():
     """
     Deflate encoding may use either 'zlib' or 'deflate' in the wild.
@@ -215,8 +244,7 @@ def test_at_most_five_content_encodings():
     for _ in range(5):
         compressed_body = gzip.compress(compressed_body)
 
-    # Empty and unknown list elements don't count.
-    headers = [(b"Content-Encoding", b"gzip, gzip, gzip, gzip, gzip, foo,")]
+    headers = [(b"Content-Encoding", b"gzip, gzip, gzip, gzip, gzip")]
     response = httpx.Response(200, headers=headers, content=compressed_body)
     assert response.content == body
 
